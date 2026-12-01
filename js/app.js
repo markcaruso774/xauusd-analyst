@@ -774,9 +774,9 @@ function generateSetups(candles, tf, structure, obs, liqPools, fvgs) {
 
   function hasRejection(candle, level, isBull) {
     if (isBull) {
-      return candle.low <= level * 1.002 && candle.close > level;
+      return candle.low <= level * 1.001 && candle.close > level;
     }
-    return candle.high >= level * 0.998 && candle.close < level;
+    return candle.high >= level * 0.999 && candle.close < level;
   }
 
   function closedAbove(candle, level) { return candle.close > level; }
@@ -800,13 +800,6 @@ function generateSetups(candles, tf, structure, obs, liqPools, fvgs) {
   function recentCHoCH(lookback) {
     const slice = candles.slice(-lookback);
     return detectCHoCH(slice, tf);
-  }
-
-  /** Confluence scorer → maps points to confidence */
-  function scoreToConfidence(pts) {
-    if (pts >= 7) return 'HIGH';
-    if (pts >= 4) return 'MEDIUM';
-    return 'LOW';
   }
 
   // ============================================================
@@ -855,90 +848,105 @@ function generateSetups(candles, tf, structure, obs, liqPools, fvgs) {
     }
   }
 
-  // ────────────────────────────────────────────────────────────
+  // ============================================================
   // SETUP 2: BOS Retest
-  // ────────────────────────────────────────────────────────────
+  // RULES:
+  // 1. BOS level exists in structure
+  // 2. Price must have previously CLOSED above/below BOS (break confirmed)
+  // 3. Price has now pulled BACK to the BOS level (within 0.5%)
+  // 4. Current candle shows REJECTION — wicked through level but closed back
+  // 5. Price approaching from correct side (not breaking through in wrong direction)
+  // ============================================================
   if (structure.bos) {
     const bosLevel = structure.bos.level;
-    const isBull = structure.bos.type.includes('BULL');
+    const isBull = structure.bos.type.includes('BULLISH');
     const dist = Math.abs(currentPrice - bosLevel) / bosLevel;
 
-    if (dist < 0.01) {
-      const approaching = isBull
-        ? currentPrice >= bosLevel * 0.995
-        : currentPrice <= bosLevel * 1.005;
+    // Price must be within 0.8% of BOS level
+    if (dist < 0.008) {
 
-      const rejection =
-        hasRejection(current, bosLevel, isBull) ||
-        hasRejection(prev1, bosLevel, isBull) ||
-        hasRejection(prev2, bosLevel, isBull);
+      // For bullish BOS retest:
+      // - Current price must be ABOVE or AT the BOS level (approaching from above)
+      // - Previous candle or current candle must have wicked INTO the level
+      // - Current candle must have CLOSED above the BOS level
+      const approachingCorrectly = isBull
+        ? currentPrice >= bosLevel * 0.996  // price above or at level
+        : currentPrice <= bosLevel * 1.004; // price below or at level
 
-      const consolidating = [current, prev1, prev2].every(c =>
-        Math.abs(c.close - bosLevel) / bosLevel < 0.004
+      // Rejection: candle wicked to level but closed on correct side
+      // Allow rejection on current OR either of last 2 candles
+      const rejectionOnCurrent = hasRejection(current, bosLevel, isBull);
+      const rejectionOnPrev1   = hasRejection(prev1, bosLevel, isBull);
+      const rejectionOnPrev2   = hasRejection(prev2, bosLevel, isBull);
+
+      // Allow consolidation — if last 3 candles all within 0.3% of level
+      const consolidatingAtLevel = [current, prev1, prev2].every(c =>
+        Math.abs(c.close - bosLevel) / bosLevel < 0.003
       );
 
-      const closedOK = isBull ? closedAbove(current, bosLevel) : closedBelow(current, bosLevel);
+      // Current candle closed on correct side
+      const closedCorrectly = isBull
+        ? closedAbove(current, bosLevel)
+        : closedBelow(current, bosLevel);
 
-      if (approaching && (rejection || consolidating) && closedOK) {
-        let pts = 3;
-        if (rejection) pts += 2;
-        if ((isBull && structure.trend === 'BULLISH') || (!isBull && structure.trend === 'BEARISH')) pts += 1;
-        if (dist < 0.004) pts += 1;
-
+      if (approachingCorrectly && (rejectionOnCurrent || rejectionOnPrev1 || rejectionOnPrev2 || consolidatingAtLevel) && closedCorrectly) {
         const dual = calcDualSL(bosLevel, isBull, null);
         setups.push({
           type: isBull ? 'BUY' : 'SELL',
           name: 'BOS RETEST',
-          confidence: scoreToConfidence(pts),
-          score: pts,
+          confidence: 'HIGH',
           entry: bosLevel.toFixed(2),
           dual,
-          condition: `${structure.bos.type} — held as ${isBull ? 'support' : 'resistance'} (score ${pts})`,
+          condition: `${structure.bos.type} — candle wicked to $${bosLevel.toFixed(2)} and CLOSED ${isBull ? 'above' : 'below'} — level held as ${isBull ? 'support' : 'resistance'}`,
           tf,
         });
       }
     }
   }
 
-  // ────────────────────────────────────────────────────────────
-  // SETUP 3: Discount / Premium OB Entry
-  // ────────────────────────────────────────────────────────────
-  const lookbackRange = candles.slice(-50);
-  const rangeHigh = Math.max(...lookbackRange.map(c => c.high));
-  const rangeLow  = Math.min(...lookbackRange.map(c => c.low));
-  const midPoint  = (rangeHigh + rangeLow) / 2;
+  // ============================================================
+  // SETUP 3: Discount/Premium OB Entry
+  // RULES:
+  // 1. Trend is BULLISH (discount OB) or BEARISH (premium OB)
+  // 2. Price is in discount zone (below 50% range) for buys
+  // 3. Price wicked INTO the OB zone (low touched OB high)
+  // 4. Candle CLOSED back outside the OB (rejection confirmed)
+  // 5. Body of candle is bullish/bearish confirming direction
+  // ============================================================
+  const priceRange = {
+    high: Math.max(...candles.slice(-50).map(c => c.high)),
+    low:  Math.min(...candles.slice(-50).map(c => c.low))
+  };
+  const midPoint  = (priceRange.high + priceRange.low) / 2;
   const isDiscount = currentPrice < midPoint;
   const isPremium  = currentPrice > midPoint;
 
   if (structure.trend === 'BULLISH' && isDiscount) {
-    const bullOBs = (obs || []).filter(o =>
+    const bullOBs = obs.filter(o =>
       o.type === 'BULLISH' &&
-      o.high < currentPrice * 1.01 &&
-      o.high > currentPrice * 0.985
-    ).sort((a, b) => (b.score || 0) - (a.score || 0));
-
+      o.high < currentPrice * 1.008 &&
+      o.high > currentPrice * 0.992
+    );
     if (bullOBs.length > 0) {
       const ob = bullOBs[0];
+      // Wick must have entered OB on current or last 2 candles
       const wickedIntoOB = current.low <= ob.high || prev1.low <= ob.high || prev2.low <= ob.high;
+      // Closed above OB on current or previous candle
       const closedAboveOB = closedAbove(current, ob.high) || closedAbove(prev1, ob.high);
+      // Current candle must be bullish (close > open)
       const bullishCandle = current.close > current.open;
+      // OR previous candle bullish and current holding above OB
       const prevBullishHolding = prev1.close > prev1.open && closedAbove(current, ob.high);
 
       if (wickedIntoOB && closedAboveOB && (bullishCandle || prevBullishHolding)) {
-        let pts = 3;
-        if (ob.strength >= 3) pts += 1;
-        if (ob.age && ob.age < 15) pts += 1;
-        if (bullishCandle) pts += 1;
-
         const dual = calcDualSL(ob.high, true, ob.low);
         setups.push({
           type: 'BUY',
           name: 'DISCOUNT OB ENTRY',
-          confidence: scoreToConfidence(pts),
-          score: pts,
+          confidence: 'MEDIUM',
           entry: ob.high.toFixed(2),
           dual,
-          condition: `Bullish OB $${ob.high.toFixed(2)} (str ${ob.strength}x) — rejection confirmed`,
+          condition: `Bullish OB at $${ob.high.toFixed(2)} — candle wicked in and closed above. Rejection confirmed`,
           tf,
         });
       }
@@ -946,12 +954,11 @@ function generateSetups(candles, tf, structure, obs, liqPools, fvgs) {
   }
 
   if (structure.trend === 'BEARISH' && isPremium) {
-    const bearOBs = (obs || []).filter(o =>
+    const bearOBs = obs.filter(o =>
       o.type === 'BEARISH' &&
-      o.low > currentPrice * 0.99 &&
-      o.low < currentPrice * 1.015
-    ).sort((a, b) => (b.score || 0) - (a.score || 0));
-
+      o.low > currentPrice * 0.992 &&
+      o.low < currentPrice * 1.008
+    );
     if (bearOBs.length > 0) {
       const ob = bearOBs[0];
       const wickedIntoOB = current.high >= ob.low || prev1.high >= ob.low || prev2.high >= ob.low;
@@ -960,72 +967,68 @@ function generateSetups(candles, tf, structure, obs, liqPools, fvgs) {
       const prevBearishHolding = prev1.close < prev1.open && closedBelow(current, ob.low);
 
       if (wickedIntoOB && closedBelowOB && (bearishCandle || prevBearishHolding)) {
-        let pts = 3;
-        if (ob.strength >= 3) pts += 1;
-        if (ob.age && ob.age < 15) pts += 1;
-        if (bearishCandle) pts += 1;
-
         const dual = calcDualSL(ob.low, false, ob.high);
         setups.push({
           type: 'SELL',
           name: 'PREMIUM OB ENTRY',
-          confidence: scoreToConfidence(pts),
-          score: pts,
+          confidence: 'MEDIUM',
           entry: ob.low.toFixed(2),
           dual,
-          condition: `Bearish OB $${ob.low.toFixed(2)} (str ${ob.strength}x) — rejection confirmed`,
+          condition: `Bearish OB at $${ob.low.toFixed(2)} — candle wicked in and closed below. Rejection confirmed`,
           tf,
         });
       }
     }
   }
 
-  // ────────────────────────────────────────────────────────────
+  // ============================================================
   // SETUP 4: Liquidity Grab Reversal
-  // ────────────────────────────────────────────────────────────
-  for (const pool of (liqPools || [])) {
+  // RULES:
+  // 1. A liquidity pool exists nearby
+  // 2. Price must have SWEPT through the pool (wick beyond it)
+  // 3. Candle must have CLOSED back on the other side (sweep confirmed)
+  // 4. Next candle shows continuation in reversal direction
+  // ============================================================
+  for (const pool of liqPools) {
+    const isBull = pool.type === 'SELL-SIDE'; // sweep of lows = buy opportunity
     const level = pool.price;
-    const isBull = pool.type === 'SELL-SIDE'; // SSL grab → long
-    if (!recentlyTouched(level, 6, 0.004)) continue;
 
-    // Look for a sweep candle at this level
+    // Check if sweep happened on current or previous candle
     let sweepCandle = null;
-    for (let i = len - 1; i >= Math.max(0, len - 5); i--) {
-      const c = candles[i];
-      if (isBull) {
-        if (c.low <= level * 1.001 && c.close > level) { sweepCandle = c; break; }
-      } else {
-        if (c.high >= level * 0.999 && c.close < level) { sweepCandle = c; break; }
-      }
+    if (isBull) {
+      // Sell-side sweep: wick below pool, closed above
+      if (current.low < level && current.close > level) sweepCandle = current;
+      else if (prev1.low < level && prev1.close > level) sweepCandle = prev1;
+    } else {
+      // Buy-side sweep: wick above pool, closed below
+      if (current.high > level && current.close < level) sweepCandle = current;
+      else if (prev1.high > level && prev1.close < level) sweepCandle = prev1;
     }
+
     if (!sweepCandle) continue;
 
-    // Confirmation on following candle if sweep was previous
+    // If sweep was on prev candle, current candle must confirm direction
     if (sweepCandle === prev1) {
-      const confirmed = isBull ? current.close > prev1.close : current.close < prev1.close;
+      const confirmed = isBull
+        ? current.close > prev1.close  // current closed higher = bullish continuation
+        : current.close < prev1.close; // current closed lower = bearish continuation
       if (!confirmed) continue;
     }
-
-    let pts = 4;
-    if ((isBull && structure.trend !== 'BEARISH') || (!isBull && structure.trend !== 'BULLISH')) pts += 1;
 
     const liqEntry = isBull ? level + 0.50 : level - 0.50;
     const dual = calcDualSL(liqEntry, isBull, level);
     setups.push({
       type: isBull ? 'BUY' : 'SELL',
       name: 'LIQUIDITY GRAB REVERSAL',
-      confidence: scoreToConfidence(pts),
-      score: pts,
+      confidence: 'HIGH',
       entry: liqEntry.toFixed(2),
       dual,
-      condition: `${pool.description} at $${level.toFixed(2)} — sweep + close back through`,
+      condition: `${pool.description} at $${level.toFixed(2)} — sweep confirmed, candle closed back through level`,
       tf,
     });
-    break; // one liquidity setup at a time
+    break; // Only one liquidity setup at a time
   }
 
-  // Sort by score descending so highest confluence shows first
-  setups.sort((a, b) => (b.score || 0) - (a.score || 0));
   return setups;
 }
 
@@ -1734,6 +1737,22 @@ function updateLevelsPanel(candles, tf) {
   panel.innerHTML = html || '<div class="no-data">No significant levels detected</div>';
 }
 
+// ── Saved setup trigger times (key -> { ts: first triggered, last: last seen }) ──
+function getSetupTriggers() {
+  if (STATE.setupTriggers) return STATE.setupTriggers;
+  let m = {};
+  try { m = JSON.parse(localStorage.getItem('xau_setup_triggers') || '{}') || {}; } catch (e) { m = {}; }
+  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  Object.keys(m).forEach(k => { if (!m[k] || !(m[k].ts > cutoff)) delete m[k]; });
+  STATE.setupTriggers = m;
+  return m;
+}
+
+function saveSetupTriggers(m) {
+  STATE.setupTriggers = m;
+  try { localStorage.setItem('xau_setup_triggers', JSON.stringify(m)); } catch (e) { console.warn('Could not save setup triggers', e); }
+}
+
 function updateSetupsPanel(candles, tf) {
   // Always generate setups for BOTH 1H and 15M regardless of chart TF
   const allSetups = [];
@@ -1770,14 +1789,25 @@ function updateSetupsPanel(candles, tf) {
     return;
   }
 
-  // Register each setup in trade log — deduped by rounded entry + type + tf
+  // Register each setup in the trade log ONCE and remember when it first triggered.
+  // The trigger time is saved in localStorage, so it survives refreshes and reloads.
+  const triggers = getSetupTriggers();
+  const nowMs = Date.now();
   allSetups.forEach(function(s) {
-    // Round entry to nearest 0.5 for stable key across refreshes
+    // Round entry to nearest 0.5 for a stable key across refreshes
     const roundedEntry = Math.round(parseFloat(s.entry) * 2) / 2;
     const tradeKey = 'setup|' + s.type + '|' + roundedEntry + '|' + s.signalTF;
-    if (!STATE.seenAlerts.has(tradeKey)) {
-      // First time seeing this setup — record time and register
-      const time = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    // A setup that vanished for more than ~3 candles and came back is a NEW trigger
+    const staleAfter = (TF_MS[s.signalTF] || 3600000) * 3;
+    let t = triggers[tradeKey];
+    if (!t) {
+      // Recover from the trade log if the trigger map was cleared but the trade exists
+      const prior = STATE.tradeLog.filter(x => x.alertKey === tradeKey).sort((x, y) => y.id - x.id)[0];
+      if (prior && nowMs - prior.id <= staleAfter) t = triggers[tradeKey] = { ts: prior.id, last: nowMs };
+    }
+    if (!t || nowMs - t.last > staleAfter) {
+      t = triggers[tradeKey] = { ts: nowMs, last: nowMs };
+      const time = new Date(nowMs).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
       STATE.seenAlerts.set(tradeKey, time);
       registerTrade({
         type:        s.type,
@@ -1786,10 +1816,16 @@ function updateSetupsPanel(candles, tf) {
         dual:        s.dual,
         tf:          s.signalTF,
         time:        time,
+        alertKey:    tradeKey,
+        ts:          nowMs,
         candleIndex: (STATE.candles[s.signalTF] || []).length - 1,
       });
+    } else {
+      t.last = nowMs;
     }
+    s.triggeredAt = t.ts;
   });
+  saveSetupTriggers(triggers);
 
   const setups = allSetups; // use combined list below
 
@@ -1802,12 +1838,10 @@ function updateSetupsPanel(candles, tf) {
     const effectiveConf = (activeKZ && s.confidence !== 'HIGH') ? 'HIGH*' : s.confidence;
     const confColor = effectiveConf === 'HIGH' || effectiveConf === 'HIGH*' ? 'var(--bull)' : 'var(--warn)';
     const tfBadgeColor = s.signalTF === '1H' ? 'var(--neutral)' : 'var(--gold)';
-    // Get original triggered time from seenAlerts Map — falls back to now if not found
-    const roundedEntry = Math.round(parseFloat(s.entry) * 2) / 2;
-    const tradeKey = 'setup|' + s.type + '|' + roundedEntry + '|' + s.signalTF;
-    const originalTime = STATE.seenAlerts.get(tradeKey);
-    const triggeredTime = originalTime || new Date().toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    const triggeredDate = new Date().toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'});
+    // Triggered time/date come from the saved first-trigger timestamp, never "now"
+    const trigTs = s.triggeredAt || Date.now();
+    const triggeredTime = new Date(trigTs).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const triggeredDate = new Date(trigTs).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
     const d = s.dual;
     // Build TP rows for SL1
     const tp1rows = d.tp.sl1.map(t =>
@@ -2662,6 +2696,7 @@ function checkForAlerts() {
           dual,
           tf:      '1H',
           time,
+          alertKey: key,
           candleIndex: tf1H.length - 1,
         });
 
@@ -2722,15 +2757,16 @@ function registerTrade(trade) {
   const tp2  = parseFloat(trade.dual.tp.sl1[1].price);
   const tp3  = parseFloat(trade.dual.tp.sl1[2].price);
 
-  const alertKey = 'setup|' + trade.type + '|' + trade.entry + '|' + trade.tf;
+  const alertKey = trade.alertKey || ('setup|' + trade.type + '|' + trade.entry + '|' + trade.tf);
+  const ts = trade.ts || Date.now();
   STATE.tradeLog.push({
-    id:        Date.now(),
+    id:        ts,
     type:      trade.type,
     name:      trade.name,
     entry:     trade.entry,
     tf:        trade.tf,
     time:      trade.time,
-    date:      new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+    date:      new Date(ts).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
     sl:        sl1,
     tp1, tp2, tp3,
     tp1Hit:    false,
@@ -2740,7 +2776,7 @@ function registerTrade(trade) {
     status:    'OPEN',
     pnl:       0,
     candleIndexAtEntry: trade.candleIndex,   // legacy; outcomes are matched by time now
-    entryTs:   Date.now(),
+    entryTs:   ts,
     lastCheckedTs: 0,
     riskDollars: TRADE.maxRiskDollars,
     tfKey:     trade.tf,
@@ -3482,7 +3518,9 @@ function clearWeekTrades() {
   if (!confirm('Clear all trades for this week? This cannot be undone.')) return;
   STATE.tradeLog = [];
   STATE.seenAlerts = new Map();
+  STATE.setupTriggers = {};
   localStorage.removeItem('xau_trade_log');
+  localStorage.removeItem('xau_setup_triggers');
   renderAll();
 }
 
