@@ -1917,6 +1917,13 @@ function updateSetupsPanel(candles, tf) {
            margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);">
         LOT: 0.10 &nbsp;|&nbsp; PIP VALUE: $0.10/pip &nbsp;|&nbsp; $10 move = 100 pips = $10 risk
       </div>
+      <div style="font-size:12px;color:var(--text-dim);margin-top:6px;line-height:1.5;">
+        Closing ⅓ at each target (SL1): TP1 +$${(TRADE.maxRiskDollars*TP_R[0]/3).toFixed(2)} &nbsp;·&nbsp;
+        TP2 +$${(TRADE.maxRiskDollars*TP_R[1]/3).toFixed(2)} &nbsp;·&nbsp;
+        TP3 +$${(TRADE.maxRiskDollars*TP_R[2]/3).toFixed(2)} &nbsp;=&nbsp;
+        +$${(TRADE.maxRiskDollars*(TP_R[0]+TP_R[1]+TP_R[2])/3).toFixed(2)} if all three hit. Stop moves to breakeven after TP1.
+        The dollar amounts above are for closing the whole position at that target.
+      </div>
     </div>`;
   });
 
@@ -2252,28 +2259,54 @@ function openWeeklyReport() {
   }
 
   // ── Trade log ─────────────────────────────────────────────
+  function fmtDateTime(ts) {
+    const d = new Date(ts);
+    return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) + ' · ' +
+           d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  }
+  function fmtHeld(ms) {
+    const mins = Math.max(0, Math.round(ms / 60000));
+    const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+    return (d ? d + 'd ' : '') + (h ? h + 'h ' : '') + (!d ? m + 'm' : '');
+  }
   function tradeStatusHTML(t) {
     const statusColors = { SL:'var(--bear)', TP1:'var(--bull)', TP2:'var(--bull)', TP3:'var(--bull)', OPEN:'var(--warn)' };
     const statusLabels = { SL:'❌ SL HIT', TP1:'✅ TP1 → BE', TP2:'✅✅ TP1+TP2 → BE', TP3:'✅✅✅ TP1+TP2+TP3', OPEN:'⏳ OPEN' };
     const col   = statusColors[t.status] || 'var(--text-dim)';
     const label = statusLabels[t.status] || t.status;
     const pnlCol = t.pnl > 0 ? 'var(--bull)' : t.pnl < 0 ? 'var(--bear)' : 'var(--text-dim)';
+
+    // Opened = when it triggered. Closed = end of the candle where it hit its stop/last target.
+    const openTs  = t.entryTs || t.id;
+    const tfMs    = TF_MS[t.tfKey] || TF_MS['1H'];
+    const closeTs = t.status === 'OPEN' ? 0 : (t.closedTs || (t.lastCheckedTs ? t.lastCheckedTs + tfMs : 0));
+    const openTxt = openTs ? fmtDateTime(openTs) : (t.date ? t.date + ' · ' + t.time : t.time);
+    const closeTxt = t.status === 'OPEN' ? 'Still open' : (closeTs ? fmtDateTime(closeTs) : 'time not recorded');
+    const held = (openTs && closeTs && closeTs > openTs) ? ' &nbsp;·&nbsp; held ' + fmtHeld(closeTs - openTs) : '';
+    const val = 'color:var(--text-bright);font-family:\'IBM Plex Mono\',monospace;';
+
     return `
-      <div style="display:flex;justify-content:space-between;align-items:center;
-           padding:8px 10px;border:1px solid var(--border);border-radius:5px;margin-bottom:6px;
+      <div style="padding:8px 10px;border:1px solid var(--border);border-radius:5px;margin-bottom:6px;
            background:rgba(255,255,255,0.02);">
-        <div>
-          <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;
-                color:${t.type==='BUY'?'var(--bull)':'var(--bear)'};">${t.type==='BUY'?'▲':'▼'} ${t.type}</span>
-          <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--text-dim);margin-left:8px;">${t.name}</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;
+                  color:${t.type==='BUY'?'var(--bull)':'var(--bear)'};">${t.type==='BUY'?'▲':'▼'} ${t.type}</span>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--text-dim);margin-left:8px;">${t.name}</span>
+          </div>
+          <div style="text-align:center;">
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--gold)">$${t.entry.toFixed(2)}</div>
+            <div style="font-size:10px;color:var(--text-dim)">${t.tf}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col}">${label}</div>
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${pnlCol}">${t.pnl>0?'+':''}${t.pnl.toFixed(2)}</div>
+          </div>
         </div>
-        <div style="text-align:center;">
-          <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--gold)">$${t.entry.toFixed(2)}</div>
-          <div style="font-size:10px;color:var(--text-dim)">${t.time} ${t.tf}</div>
-        </div>
-        <div style="text-align:right;">
-          <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col}">${label}</div>
-          <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${pnlCol}">${t.pnl>0?'+':''}${t.pnl.toFixed(2)}</div>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;padding-top:6px;
+             border-top:1px solid var(--border);font-size:11px;color:var(--text-dim);">
+          <span>OPENED <span style="${val}">${openTxt}</span></span>
+          <span>CLOSED <span style="${val}">${closeTxt}</span>${held}</span>
         </div>
       </div>`;
   }
@@ -2356,6 +2389,10 @@ function openWeeklyReport() {
     <!-- SECTION 3: PERFORMANCE -->
     <div class="modal-section">
       <div class="modal-section-title">📊 PERFORMANCE SUMMARY</div>
+      <div style="font-size:11px;color:var(--text-dim);margin-bottom:10px;line-height:1.5;">
+        P&amp;L counts ⅓ of the position closing at each target, with the stop moved to breakeven after TP1.
+        A full stop-out is -$${TRADE.maxRiskDollars.toFixed(2)}. Each TP tile shows the profit from that third only.
+      </div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
         <div style="text-align:center;padding:10px;background:rgba(61,214,160,0.08);border:1px solid rgba(61,214,160,0.2);border-radius:6px;">
           <div style="font-size:10px;color:var(--text-dim);margin-bottom:4px;">TOTAL TRADES</div>
@@ -2394,17 +2431,17 @@ function openWeeklyReport() {
         <div style="text-align:center;padding:8px;background:rgba(61,214,160,0.05);border-radius:5px;">
           <div style="font-size:10px;color:var(--text-dim)">TP1 HITS</div>
           <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;color:var(--bull)">${tp1Count}</div>
-          <div style="font-size:10px;color:var(--bull)">+$${(tp1Count*20).toFixed(0)}</div>
+          <div style="font-size:10px;color:var(--bull)">+$${(tp1Count*TRADE.maxRiskDollars*TP_R[0]/3).toFixed(2)}</div>
         </div>
         <div style="text-align:center;padding:8px;background:rgba(61,214,160,0.05);border-radius:5px;">
           <div style="font-size:10px;color:var(--text-dim)">TP2 HITS</div>
           <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;color:var(--bull)">${tp2Count}</div>
-          <div style="font-size:10px;color:var(--bull)">+$${(tp2Count*30).toFixed(0)}</div>
+          <div style="font-size:10px;color:var(--bull)">+$${(tp2Count*TRADE.maxRiskDollars*TP_R[1]/3).toFixed(2)}</div>
         </div>
         <div style="text-align:center;padding:8px;background:rgba(61,214,160,0.05);border-radius:5px;">
           <div style="font-size:10px;color:var(--text-dim)">TP3 HITS</div>
           <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;color:var(--bull)">${tp3Count}</div>
-          <div style="font-size:10px;color:var(--bull)">+$${(tp3Count*50).toFixed(0)}</div>
+          <div style="font-size:10px;color:var(--bull)">+$${(tp3Count*TRADE.maxRiskDollars*TP_R[2]/3).toFixed(2)}</div>
         </div>
       </div>
     </div>
@@ -2854,7 +2891,10 @@ function updateTradeOutcomes() {
 
       trade.pnl = Math.round(trade.pnl * 100) / 100;
       trade.lastCheckedTs = ts;
-      if (trade.status !== 'OPEN') break;
+      if (trade.status !== 'OPEN') {
+        trade.closedTs = ts + tfMs;   // end of the candle in which the trade closed
+        break;
+      }
     }
   });
 }
