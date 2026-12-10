@@ -1917,6 +1917,13 @@ function updateSetupsPanel(candles, tf) {
            margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);">
         LOT: 0.10 &nbsp;|&nbsp; PIP VALUE: $0.10/pip &nbsp;|&nbsp; $10 move = 100 pips = $10 risk
       </div>
+      <div style="font-size:12px;color:var(--text-dim);margin-top:6px;line-height:1.5;">
+        Closing ⅓ at each target (SL1): TP1 +$${(TRADE.maxRiskDollars*TP_R[0]/3).toFixed(2)} &nbsp;·&nbsp;
+        TP2 +$${(TRADE.maxRiskDollars*TP_R[1]/3).toFixed(2)} &nbsp;·&nbsp;
+        TP3 +$${(TRADE.maxRiskDollars*TP_R[2]/3).toFixed(2)} &nbsp;=&nbsp;
+        +$${(TRADE.maxRiskDollars*(TP_R[0]+TP_R[1]+TP_R[2])/3).toFixed(2)} if all three hit. Stop moves to breakeven after TP1.
+        The dollar amounts above are for closing the whole position at that target.
+      </div>
     </div>`;
   });
 
@@ -2382,6 +2389,10 @@ function openWeeklyReport() {
     <!-- SECTION 3: PERFORMANCE -->
     <div class="modal-section">
       <div class="modal-section-title">📊 PERFORMANCE SUMMARY</div>
+      <div style="font-size:11px;color:var(--text-dim);margin-bottom:10px;line-height:1.5;">
+        P&amp;L counts ⅓ of the position closing at each target, with the stop moved to breakeven after TP1.
+        A full stop-out is -$${TRADE.maxRiskDollars.toFixed(2)}. Each TP tile shows the profit from that third only.
+      </div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
         <div style="text-align:center;padding:10px;background:rgba(61,214,160,0.08);border:1px solid rgba(61,214,160,0.2);border-radius:6px;">
           <div style="font-size:10px;color:var(--text-dim);margin-bottom:4px;">TOTAL TRADES</div>
