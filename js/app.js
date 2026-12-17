@@ -39,6 +39,7 @@ const TRADE = {
   pipSize: 0.01,        // 1 pip = $0.01 price move on Gold
   maxRiskDollars: 10,   // max $10 risk per trade
   fixedSLPips: 100,     // SL1 = 100 pips = $10.00 price move = $10 risk
+  maxEntryDistance: 5,  // a setup is only actionable while price is within $5 (50 pips) of its entry
 };
 
 function pipsFromPrice(priceDiff) {
@@ -1784,8 +1785,31 @@ function updateSetupsPanel(candles, tf) {
 
   const panel = document.getElementById('setupsPanel');
 
+  // Freshness gate: a setup is only actionable while price is still near its entry.
+  // If price has already moved away (entry far behind price, targets already passed) the
+  // setup has expired: it is not shown as active and is NOT logged as a trade.
+  const livePrice = STATE.lastPrice || (((STATE.candles['1H'] || []).slice(-1)[0] || {}).close) || 0;
+  const expired = [];
+  if (livePrice) {
+    const keep = allSetups.filter(function(s) {
+      const dist = Math.abs(livePrice - parseFloat(s.entry));
+      if (dist <= TRADE.maxEntryDistance) return true;
+      s.entryDistance = dist;
+      expired.push(s);
+      return false;
+    });
+    allSetups.length = 0;
+    keep.forEach(function(s) { allSetups.push(s); });
+  }
+  const expiredNote = expired.length === 0 ? '' :
+    '<div class="no-data" style="margin-top:10px;line-height:1.6;">' +
+    expired.map(function(s) {
+      return 'Expired: ' + s.type + ' ' + s.name + ' (' + s.signalTF + ') — price is $' +
+        s.entryDistance.toFixed(2) + ' from its $' + parseFloat(s.entry).toFixed(2) + ' entry';
+    }).join('<br>') + '</div>';
+
   if (allSetups.length === 0) {
-    panel.innerHTML = '<div class="no-data">No high-probability setups currently. Market may be mid-range. Wait for key level approach.</div>';
+    panel.innerHTML = '<div class="no-data">No actionable setups right now. Market may be mid-range, or earlier setups have moved away from their entry. Wait for a level approach.</div>' + expiredNote;
     return;
   }
 
@@ -1927,7 +1951,7 @@ function updateSetupsPanel(candles, tf) {
     </div>`;
   });
 
-  panel.innerHTML = html;
+  panel.innerHTML = html + expiredNote;
 }
 
 function addAlert(type, title, text, levels) {
